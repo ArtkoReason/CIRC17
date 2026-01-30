@@ -1,0 +1,350 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Аркада прототип v8 – Glass + Mines</title>
+<style>
+  body {
+    margin: 0;
+    overflow: hidden;
+    background: #0e0e0e;
+    color: #fff;
+    font-family: Arial, sans-serif;
+  }
+  canvas {
+    display: block;
+  }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+canvas.width = window.innerWidth;
+canvas.height = window.innerHeight;
+
+const mapRadius = Math.max(canvas.width, canvas.height);
+
+// ==== НАСТРОЙКИ ====
+const MERGE_CD = 5000;
+const BASE_SPEED = 4.2;
+const SPLIT_FORCE = 7;
+const playerMaxMass = 500;
+const maxPlayerBalls = 64;
+const MINE_TRIGGER_MASS = 20;
+
+// ==== ИГРОК ====
+let playerBalls = [{
+  x: canvas.width / 2,
+  y: canvas.height / 2,
+  mass: 10,
+  targetMass: 10,
+  dx: 0,
+  dy: 0,
+  mergeTime: 0
+}];
+
+const playerColor = '#00ffcc';
+
+// ==== ЕДА ====
+const foodCount = 150;
+const food = [];
+for (let i = 0; i < foodCount; i++) spawnFood(i);
+
+function spawnFood(i) {
+  const a = Math.random() * Math.PI * 2;
+  const r = Math.random() * mapRadius;
+  food[i] = {
+    x: canvas.width / 2 + r * Math.cos(a),
+    y: canvas.height / 2 + r * Math.sin(a),
+    alpha: 1,
+    eaten: false
+  };
+}
+
+// ==== МИНЫ ====
+const minesCount = 20;
+const mines = [];
+for (let i = 0; i < minesCount; i++) {
+  const a = Math.random() * Math.PI * 2;
+  const r = Math.random() * mapRadius * 0.9;
+  mines.push({
+    x: canvas.width / 2 + r * Math.cos(a),
+    y: canvas.height / 2 + r * Math.sin(a),
+    size: 14
+  });
+}
+
+// ==== МЫШЬ ====
+const mouse = { x: canvas.width / 2, y: canvas.height / 2 };
+canvas.addEventListener('mousemove', e => {
+  mouse.x = e.clientX;
+  mouse.y = e.clientY;
+});
+
+// ==== SPLIT ====
+window.addEventListener('keydown', e => {
+  if (e.code === 'Space') split();
+});
+
+function split() {
+  if (playerBalls.length >= maxPlayerBalls) return;
+  const now = performance.now();
+  const add = [];
+
+  for (const b of playerBalls) {
+    if (b.targetMass < 20) continue;
+    if (playerBalls.length + add.length >= maxPlayerBalls) break;
+
+    const m = b.targetMass / 2;
+    b.mass = b.targetMass = m;
+    b.mergeTime = now + MERGE_CD;
+
+    const ang = Math.atan2(mouse.y - b.y, mouse.x - b.x);
+
+    add.push({
+      x: b.x + Math.cos(ang) * m * 2,
+      y: b.y + Math.sin(ang) * m * 2,
+      mass: m,
+      targetMass: m,
+      dx: Math.cos(ang) * SPLIT_FORCE,
+      dy: Math.sin(ang) * SPLIT_FORCE,
+      mergeTime: now + MERGE_CD
+    });
+  }
+  playerBalls.push(...add);
+}
+
+// ==== ДВИЖЕНИЕ ====
+function move() {
+  const cx = canvas.width / 2;
+  const cy = canvas.height / 2;
+
+  for (const b of playerBalls) {
+    const dx = mouse.x - cx;
+    const dy = mouse.y - cy;
+    const d = Math.hypot(dx, dy);
+
+    if (d > 1) {
+      const speed = BASE_SPEED * (15 / (b.mass + 10));
+      b.x += (dx / d) * speed + b.dx;
+      b.y += (dy / d) * speed + b.dy;
+    }
+
+    b.dx *= 0.88;
+    b.dy *= 0.88;
+
+    const dcx = b.x - cx;
+    const dcy = b.y - cy;
+    const dist = Math.hypot(dcx, dcy);
+    if (dist + b.mass > mapRadius) {
+      const o = dist + b.mass - mapRadius;
+      b.x -= (dcx / dist) * o;
+      b.y -= (dcy / dist) * o;
+    }
+
+    b.mass += (b.targetMass - b.mass) * 0.12;
+  }
+}
+
+// ==== ФИЗИКА ШАРОВ ====
+function forces() {
+  for (let i = 0; i < playerBalls.length; i++) {
+    for (let j = i + 1; j < playerBalls.length; j++) {
+      const a = playerBalls[i], b = playerBalls[j];
+      const dx = b.x - a.x, dy = b.y - a.y;
+      const dist = Math.hypot(dx, dy);
+      if (!dist) continue;
+
+      const min = a.mass + b.mass;
+      const nx = dx / dist, ny = dy / dist;
+
+      if (dist < min) {
+        const push = (min - dist) * 0.5;
+        a.x -= nx * push;
+        a.y -= ny * push;
+        b.x += nx * push;
+        b.y += ny * push;
+      }
+
+      if (performance.now() < a.mergeTime || performance.now() < b.mergeTime) {
+        a.x += dx * 0.002;
+        a.y += dy * 0.002;
+        b.x -= dx * 0.002;
+        b.y -= dy * 0.002;
+      }
+    }
+  }
+}
+
+// ==== MERGE ====
+function merge() {
+  const now = performance.now();
+  for (let i = 0; i < playerBalls.length; i++) {
+    for (let j = i + 1; j < playerBalls.length; j++) {
+      const a = playerBalls[i], b = playerBalls[j];
+      const dx = b.x - a.x, dy = b.y - a.y;
+      const d = Math.hypot(dx, dy);
+
+      if (now > a.mergeTime && now > b.mergeTime && d < a.mass + b.mass) {
+        const t = a.mass + b.mass;
+        a.x = (a.x * a.mass + b.x * b.mass) / t;
+        a.y = (a.y * a.mass + b.y * b.mass) / t;
+        a.mass = a.targetMass = t;
+        playerBalls.splice(j, 1);
+        j--;
+      }
+    }
+  }
+}
+
+// ==== ЕДА ====
+function foodCheck() {
+  for (const f of food) {
+    for (const b of playerBalls) {
+      if (!f.eaten && Math.hypot(f.x - b.x, f.y - b.y) < b.mass) {
+        f.eaten = true;
+        b.targetMass = Math.min(playerMaxMass, b.targetMass + 1);
+      }
+    }
+    if (f.eaten) {
+      f.alpha -= 0.04;
+      if (f.alpha <= 0) spawnFood(food.indexOf(f));
+    }
+  }
+}
+
+// ==== ПРОВЕРКА МИН ====
+function minesCheck() {
+  for (let i = 0; i < playerBalls.length; i++) {
+    const b = playerBalls[i];
+    if (b.mass < MINE_TRIGGER_MASS) continue;
+
+    for (const m of mines) {
+      if (Math.hypot(b.x - m.x, b.y - m.y) < b.mass + m.size) {
+        explodeBall(i);
+        break;
+      }
+    }
+  }
+}
+
+// ==== ВЗРЫВ ====
+function explodeBall(index) {
+  const b = playerBalls[index];
+  const partMass = b.mass / maxPlayerBalls;
+  const newBalls = [];
+  const step = Math.PI * 2 / maxPlayerBalls;
+
+  for (let i = 0; i < maxPlayerBalls; i++) {
+    const a = i * step;
+    newBalls.push({
+      x: b.x,
+      y: b.y,
+      mass: partMass,
+      targetMass: partMass,
+      dx: Math.cos(a) * SPLIT_FORCE,
+      dy: Math.sin(a) * SPLIT_FORCE,
+      mergeTime: performance.now() + MERGE_CD
+    });
+  }
+  playerBalls.splice(index, 1);
+  playerBalls.push(...newBalls);
+}
+
+// ==== РЕНДЕР ====
+function drawMapBackground() {
+  const cx = canvas.width / 2;
+  const cy = canvas.height / 2;
+  const g = ctx.createRadialGradient(cx, cy, mapRadius * 0.2, cx, cy, mapRadius);
+  g.addColorStop(0, '#1c1f24');
+  g.addColorStop(1, '#0b0d10');
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(cx, cy, mapRadius, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawGlassBall(x, y, r, color) {
+  const g = ctx.createRadialGradient(
+    x - r * 0.4, y - r * 0.4, r * 0.2,
+    x, y, r
+  );
+  g.addColorStop(0, color);
+  g.addColorStop(1, 'rgba(0,0,0,0.35)');
+
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fillStyle = g;
+  ctx.fill();
+
+  ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+  ctx.lineWidth = Math.max(2, r * 0.06);
+  ctx.stroke();
+}
+
+function drawMines() {
+  for (const m of mines) {
+    ctx.beginPath();
+    ctx.arc(m.x, m.y, m.size, 0, Math.PI * 2);
+    ctx.fillStyle = '#ff3333';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.4)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
+}
+
+function draw() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  const avg = playerBalls.reduce((s, b) => s + b.mass, 0) / playerBalls.length;
+  let scale = Math.min(1, 50 / avg);
+
+  ctx.save();
+  const ax = playerBalls.reduce((s, b) => s + b.x, 0) / playerBalls.length;
+  const ay = playerBalls.reduce((s, b) => s + b.y, 0) / playerBalls.length;
+  ctx.translate(canvas.width / 2 - ax * scale, canvas.height / 2 - ay * scale);
+  ctx.scale(scale, scale);
+
+  drawMapBackground();
+
+  ctx.beginPath();
+  ctx.arc(canvas.width / 2, canvas.height / 2, mapRadius, 0, Math.PI * 2);
+  ctx.strokeStyle = 'rgba(255,255,255,0.25)';
+  ctx.lineWidth = 6;
+  ctx.stroke();
+
+  drawMines();
+
+  for (const f of food) {
+    ctx.beginPath();
+    ctx.arc(f.x, f.y, 5, 0, Math.PI * 2);
+    ctx.fillStyle = `rgba(255,255,255,${f.alpha})`;
+    ctx.fill();
+  }
+
+  for (const b of playerBalls) {
+    drawGlassBall(b.x, b.y, b.mass, playerColor);
+  }
+
+  ctx.restore();
+}
+
+// ==== ЦИКЛ ====
+function loop() {
+  move();
+  forces();
+  merge();
+  foodCheck();
+  minesCheck();
+  draw();
+  requestAnimationFrame(loop);
+}
+loop();
+</script>
+</body>
+</html>
+
